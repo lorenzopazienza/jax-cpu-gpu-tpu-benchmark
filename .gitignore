@@ -1,0 +1,15 @@
+# macOS
+.DS_Store
+
+# Jupyter / Colab
+.ipynb_checkpoints/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# VS Code local settings
+.vscode/
+
+# Environment files
+.env
