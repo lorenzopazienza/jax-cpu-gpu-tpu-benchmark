@@ -15,33 +15,20 @@ This repository contains the benchmarking material prepared for a student-led le
 
 The lecture, titled **Scaling JAX Workloads on Google Kubernetes Engine**, covers deployment, performance benchmarking, hardware acceleration, and the execution of JAX workloads across different computing architectures.
 
-This repository contains:
+The repository contains:
 
-- the benchmark implementations for CPU, GPU, and TPU;
+- benchmark implementations for CPU, GPU, and TPU;
 - the dataset used throughout the experiments;
-- the benchmark results exported as JSON files;
-- the aggregation notebook used to compare the three hardware platforms;
-- the presentation used during the lecture.
+- benchmark results exported as JSON files;
+- an aggregation notebook used to compare the three hardware platforms;
+- the presentation used during the lecture;
+- additional experiments comparing a Google Colab TPU environment with a Stanford TPU v5e 2×4 podslice.
 
-The benchmarking component evaluates the same JAX pairwise-distance workload on three different hardware architectures — CPU, NVIDIA GPU, and Google TPU — under equivalent experimental conditions.
+The main benchmarking component evaluates the same JAX pairwise-distance workload on three different hardware architectures — CPU, NVIDIA GPU, and Google TPU — under equivalent experimental conditions.
 
-The objective is to provide a reproducible comparison of their execution performance while illustrating how different hardware architectures affect the execution of highly parallel numerical workloads.
+The objective is to provide a reproducible comparison of their execution performance while illustrating how different hardware architectures affect highly parallel numerical workloads.
 
-To ensure a fair comparison, every execution uses:
-
-- the same dataset;
-- the same preprocessing pipeline;
-- the same train/test split;
-- the same JAX implementation;
-- the same benchmark methodology;
-- the same workload.
-
-For every hardware platform, the benchmark performs:
-
-- **10 warm-up iterations** to remove JIT/XLA compilation and initialization overhead;
-- **100 measured executions**;
-- automatic computation of benchmark statistics;
-- automatic export of the benchmark metrics to a JSON file.
+Following the lecture, additional TPU experiments were performed to investigate an important HPC question: **how does single-device TPU performance compare with a multi-device TPU configuration, and how much does workload placement affect scaling?**
 
 ---
 
@@ -53,7 +40,8 @@ jax-cpu-gpu-tpu-benchmark/
 ├── benchmarks/
 │   ├── CPU_Benchmark.ipynb
 │   ├── GPU_Benchmark.ipynb
-│   └── TPU_Benchmark.ipynb
+│   ├── TPU_Benchmark.ipynb
+│   └── TPU_Colab_vs_Stanford.ipynb
 │
 ├── aggregation/
 │   └── Aggregation_Benchmarks.ipynb
@@ -86,9 +74,34 @@ The lecture covers the deployment and execution of JAX workloads on Google Kuber
 
 ---
 
+# Part I — CPU vs GPU vs TPU Benchmark
+
+## Experimental Objective
+
+The original benchmark evaluates the same JAX pairwise-distance workload on CPU, GPU, and TPU.
+
+To ensure a fair comparison, every execution uses:
+
+- the same dataset;
+- the same preprocessing pipeline;
+- the same train/test split;
+- the same JAX implementation;
+- the same benchmark methodology;
+- the same workload.
+
+For every hardware platform, the benchmark performs:
+
+- **10 warm-up iterations** to remove JIT/XLA compilation and initialization overhead;
+- **100 measured executions**;
+- explicit synchronization using `block_until_ready()`;
+- automatic computation of benchmark statistics;
+- automatic export of benchmark metrics to a JSON file.
+
+---
+
 # Prerequisites
 
-The benchmarks are designed to be executed in **Google Colab**, where CPU, GPU, and TPU runtimes can be selected independently.
+The original CPU/GPU/TPU benchmarks are designed to be executed in **Google Colab**, where CPU, GPU, and TPU runtimes can be selected independently.
 
 Before running the benchmarks, clone or download this repository and make the required files available in Google Colab.
 
@@ -98,22 +111,15 @@ Inside **Google Drive → MyDrive**, create a folder named:
 CPU_vs_GPU_vs_TPU
 ```
 
-The resulting directory should initially look like this:
-
-```text
-MyDrive/
-└── CPU_vs_GPU_vs_TPU/
-```
-
-Then copy the dataset included in this repository:
+Then copy:
 
 ```text
 dataset/Churn_Dataset.csv
 ```
 
-into that Google Drive folder.
+into that folder.
 
-The final initial structure should therefore be:
+The initial structure should therefore be:
 
 ```text
 MyDrive/
@@ -129,11 +135,9 @@ The benchmark notebooks use this location to access the dataset and store the ge
 
 Google Colab exposes **only one hardware accelerator at a time**.
 
-For this reason, the benchmark is intentionally divided into three independent notebooks.
+For this reason, the original benchmark is divided into three independent notebooks.
 
-Each notebook executes the same preprocessing, JAX workload, and benchmarking methodology, while applying the configuration and checks required for its specific hardware backend.
-
-The CPU, GPU, and TPU benchmarks should therefore be executed in separate Colab sessions with the appropriate runtime selected.
+Each notebook executes the same preprocessing, JAX workload, and benchmarking methodology while applying the configuration and checks required for its specific hardware backend.
 
 ---
 
@@ -211,7 +215,7 @@ MyDrive/CPU_vs_GPU_vs_TPU/
 
 ## Expected Google Drive Structure
 
-After all three hardware benchmarks have been executed, the Google Drive folder should contain:
+After all three benchmarks have been executed:
 
 ```text
 MyDrive/
@@ -228,17 +232,17 @@ These JSON files contain the timing measurements and summary statistics generate
 
 ## Step 4 — Aggregate Results
 
-After the CPU, GPU, and TPU benchmark notebooks have each generated their corresponding JSON file, use the code contained in:
+After the CPU, GPU, and TPU benchmark notebooks have generated their corresponding JSON files, use the code contained in:
 
 ```text
 aggregation/Aggregation_Benchmarks.ipynb
 ```
 
-The aggregation code automatically:
+The aggregation code:
 
 - loads the three benchmark JSON files;
 - compares CPU, GPU, and TPU performance;
-- computes the hardware speedups;
+- computes hardware speedups;
 - prints the final benchmark statistics;
 - produces the performance summary used during the lecture.
 
@@ -246,11 +250,9 @@ The aggregation code automatically:
 >
 > Google Colab allows only one hardware accelerator per session.
 >
-> Therefore, **`Aggregation_Benchmarks.ipynb` is not intended to be executed as a standalone notebook**.
+> Therefore, `Aggregation_Benchmarks.ipynb` is not intended to be executed as a standalone notebook.
 >
-> After completing the **last benchmark notebook** — CPU, GPU, or TPU — copy all the cells from `Aggregation_Benchmarks.ipynb` and paste them at the end of that notebook.
->
-> Execute those cells in the same Colab session.
+> After completing the last hardware benchmark notebook — CPU, GPU, or TPU — copy the cells from `Aggregation_Benchmarks.ipynb` and paste them at the end of that notebook.
 >
 > The aggregation code will automatically load:
 >
@@ -265,8 +267,6 @@ The aggregation code automatically:
 > ```text
 > MyDrive/CPU_vs_GPU_vs_TPU/
 > ```
->
-> and generate the final CPU vs GPU vs TPU comparison.
 
 ---
 
@@ -281,9 +281,9 @@ To make the comparison as consistent as possible:
 - **10 warm-up executions** are performed before collecting measurements;
 - **100 timed executions** are collected for each hardware platform;
 - every timed execution is synchronized using `block_until_ready()`;
-- execution time is measured using `time.perf_counter_ns()`.
+- execution time is measured using a high-resolution Python performance timer.
 
-Each benchmark computes the following statistics:
+Each benchmark computes:
 
 - Median
 - Mean
@@ -291,13 +291,13 @@ Each benchmark computes the following statistics:
 - Standard Deviation
 - Interquartile Range (P25–P75)
 
-The complete timing arrays are also preserved in the corresponding JSON result files.
+The timing arrays are also preserved in the corresponding JSON result files.
 
 ---
 
 # Why Median Is the Primary Metric
 
-Although both the mean and the median are reported, the **median** is used as the primary metric when comparing hardware performance.
+Although both the mean and median are reported, the **median** is used as the primary metric when comparing hardware performance.
 
 Google Colab operates in a shared cloud environment. Execution times can occasionally fluctuate because of factors such as:
 
@@ -308,17 +308,15 @@ Google Colab operates in a shared cloud environment. Execution times can occasio
 
 A small number of unusually slow executions can noticeably increase the arithmetic mean even when most executions remain stable.
 
-The median is substantially less sensitive to these sporadic outliers.
+The median is substantially less sensitive to these sporadic outliers and therefore provides a more robust representation of typical steady-state execution time.
 
-For this reason, it provides a more robust representation of the typical steady-state execution time observed during the benchmark.
-
-The mean, standard deviation, minimum, and interquartile range are still reported to provide additional information about the complete timing distribution.
+The mean, standard deviation, minimum, and interquartile range are still reported to characterize the complete timing distribution.
 
 ---
 
-# Benchmark Results
+# CPU vs GPU vs TPU Results
 
-The benchmark measurements generated during the experiments are included in:
+The benchmark measurements generated during the original experiments are included in:
 
 ```text
 results/
@@ -341,13 +339,218 @@ Using the median as the reference metric, these measurements correspond to appro
 - **102× speedup** from CPU to TPU;
 - **2.5× speedup** from GPU to TPU.
 
-These results apply specifically to the JAX pairwise-distance workload and the execution environments used for these measurements. They should not be interpreted as universal performance ratios between CPU, GPU, and TPU hardware.
+These results apply specifically to the JAX pairwise-distance workload and execution environments used for these measurements.
+
+They should not be interpreted as universal performance ratios between CPU, GPU, and TPU hardware.
 
 ---
 
-# Reproducing the Benchmark
+# Part II — Google Colab TPU vs Stanford v5e
 
-To reproduce the experiment:
+Following a post-lecture discussion, an additional series of experiments was performed to compare TPU execution in **Google Colab** with a **Stanford TPU v5e 2×4 podslice**.
+
+These experiments are separate from the CPU/GPU/TPU pairwise-distance benchmark described above.
+
+The goal was to investigate the difference between:
+
+1. single-operation TPU latency;
+2. naive multi-device execution;
+3. explicitly sharded multi-device execution.
+
+The Colab-side implementation and results are included in:
+
+```text
+benchmarks/TPU_Colab_vs_Stanford.ipynb
+```
+
+---
+
+# Experiment 1 — Single-Operation Baseline
+
+The first experiment measured a single dense matrix multiplication.
+
+Configuration:
+
+- matrix size: `4096 × 4096`;
+- data type: `float32`;
+- 10 warm-up executions;
+- 100 measured executions;
+- synchronization using `block_until_ready()`.
+
+The environments exposed:
+
+| Environment | TPU Devices Visible to JAX |
+|---|---:|
+| Google Colab | 1 |
+| Stanford v5e 2×4 podslice | 8 |
+
+The Stanford workload was intentionally **not explicitly distributed across all eight devices** in this experiment.
+
+It therefore represents a single-operation latency baseline rather than a test of aggregate eight-device throughput.
+
+Measured median latency:
+
+| Environment | Median Latency |
+|---|---:|
+| Google Colab TPU | 0.8984 ms |
+| Stanford v5e | 0.9812 ms |
+
+The two environments therefore exhibited similar latency for this individual matrix multiplication.
+
+This result should not be interpreted as evidence that eight TPU devices provide no performance advantage. The additional Stanford devices were not being used to accelerate this single, non-sharded operation.
+
+The experiment instead establishes a baseline before introducing explicit multi-device execution.
+
+---
+
+# Experiment 2 — Naive Multi-Device Execution
+
+The second experiment increased the total workload to **eight independent matrix multiplications**.
+
+Configuration:
+
+- 8 independent matrices;
+- each matrix: `4096 × 4096`;
+- data type: `float32`;
+- 10 warm-up executions;
+- 100 measured runs.
+
+In Google Colab, the eight matrices were executed as a vectorized batch on the single TPU device.
+
+On Stanford, the workload was distributed across the eight available TPU devices using `pmap`.
+
+Measured results:
+
+| Environment | Strategy | Median Batch Time | Median Throughput |
+|---|---|---:|---:|
+| Google Colab TPU | 1 TPU, vectorized batch | 7.5431 ms | 1060.57 matmuls/s |
+| Stanford v5e 2×4 | 8 TPU devices, `pmap` | ~12.47 ms | 641.73 matmuls/s |
+
+At first sight, the single-device Colab execution appeared faster.
+
+However, this experiment exposed an important HPC issue.
+
+Multi-device execution introduces additional costs associated with:
+
+- data placement;
+- sharding;
+- dispatch;
+- synchronization;
+- coordination between devices.
+
+For this relatively small workload, these overheads dominated the useful computation in the naive multi-device implementation.
+
+The result therefore motivated a third experiment designed to isolate computation from initial data-placement overhead.
+
+---
+
+# Experiment 3 — Pre-Sharded Multi-Device Execution
+
+The third experiment changed the Stanford implementation so that the workload was **explicitly sharded and placed across the eight TPU devices before the timed region**.
+
+The batch dimension was partitioned across the Stanford TPU devices, allowing each TPU device to own one `4096 × 4096` matrix.
+
+The host-to-device transfer and initial sharding operations were completed before performance measurement began.
+
+The timed region therefore focused on execution of the already distributed workload.
+
+Configuration:
+
+- 8 independent matrix multiplications;
+- each matrix: `4096 × 4096`;
+- one matrix assigned to each Stanford TPU device;
+- `float32`;
+- input explicitly pre-sharded;
+- data resident on TPU devices before timing;
+- 10 warm-up executions;
+- 100 measured executions;
+- explicit synchronization.
+
+Stanford measured:
+
+```text
+P25:               1.3042 ms
+P75:               1.3382 ms
+Min:               1.2633 ms
+Max:               1.3970 ms
+
+Median throughput: 6061.16 matmuls/s
+Mean throughput:   6055.12 matmuls/s
+```
+
+A median throughput of `6061.16 matmuls/s` corresponds to a batch time of approximately **1.32 ms** for eight matrix multiplications.
+
+The final comparison was therefore:
+
+| Environment | TPU Devices | Workload | Median Batch Time | Median Throughput |
+|---|---:|---|---:|---:|
+| Google Colab | 1 | 8 × 4096² matmuls | 7.5431 ms | 1060.57 matmuls/s |
+| Stanford v5e 2×4 | 8 | 8 × 4096² matmuls | ~1.32 ms | 6061.16 matmuls/s |
+
+The observed throughput speedup was approximately:
+
+```text
+6061.16 / 1060.57 ≈ 5.72×
+```
+
+Therefore, for this explicitly distributed workload, the Stanford eight-device TPU configuration achieved approximately **5.7× higher throughput** than the single-device Colab TPU environment.
+
+Relative to an ideal linear 8× scaling from eight devices, this corresponds to an approximate scaling efficiency of:
+
+```text
+5.72 / 8 ≈ 71.5%
+```
+
+This is not expected to reach a perfect 8× because real multi-device systems still incur runtime, dispatch, synchronization, and other system overheads.
+
+---
+
+# Summary of the Additional TPU Experiments
+
+| Experiment | Colab | Stanford v5e | Main Observation |
+|---|---:|---:|---|
+| Single matmul latency | 0.8984 ms | 0.9812 ms | Similar single-operation latency |
+| 8-matmul naive multi-device throughput | 1060.57 matmuls/s | 641.73 matmuls/s | Multi-device overhead dominates |
+| 8-matmul pre-sharded throughput | 1060.57 matmuls/s | **6061.16 matmuls/s** | Stanford achieves **~5.72×** throughput |
+
+The progression across these experiments demonstrates that simply having access to more accelerator devices does not automatically produce higher application performance.
+
+**How the workload is mapped onto the hardware is critical.**
+
+---
+
+# HPC Interpretation
+
+The additional TPU experiments illustrate a central principle of High Performance Computing:
+
+> **Parallel hardware only provides a performance advantage when the workload and data placement allow that parallelism to be exploited efficiently.**
+
+The first experiment showed that exposing eight TPU devices does not make a single non-sharded matrix multiplication eight times faster.
+
+The second experiment demonstrated that naive multi-device execution can even perform worse than optimized single-device execution when distribution and synchronization overhead dominate useful computation.
+
+The third experiment showed the opposite behavior once the data was explicitly placed and sharded before measurement.
+
+Under those conditions, the Stanford v5e 2×4 podslice achieved approximately **5.7× the throughput** of the single-device Colab TPU for the same total eight-matrix workload.
+
+The important result is therefore not simply the final speedup.
+
+The sequence of experiments demonstrates the importance of:
+
+- workload decomposition;
+- data locality;
+- explicit sharding;
+- synchronization;
+- accelerator utilization;
+- measurement methodology.
+
+These factors can determine whether additional hardware produces a speedup or becomes an additional source of overhead.
+
+---
+
+# Reproducing the Original Benchmark
+
+To reproduce the original CPU/GPU/TPU experiment:
 
 1. Clone or download this repository.
 2. Create `MyDrive/CPU_vs_GPU_vs_TPU/` in Google Drive.
@@ -360,35 +563,45 @@ To reproduce the experiment:
 9. Copy its cells to the end of the last hardware benchmark notebook.
 10. Execute the aggregation cells to generate the final comparison.
 
-Because Google Colab hardware allocation can vary between sessions, reproduced timing measurements may differ from the values included in this repository.
+The additional Colab-side TPU experiments are contained in:
+
+```text
+benchmarks/TPU_Colab_vs_Stanford.ipynb
+```
+
+The Stanford multi-device experiments require access to the corresponding Stanford TPU cluster environment and therefore cannot be reproduced using a standard Google Colab runtime alone.
+
+Because cloud hardware allocation, runtime configuration, software versions, and system load can vary between sessions, reproduced timing measurements may differ from the values reported here.
 
 ---
 
 # Engineering Takeaway
 
-The purpose of this benchmark is not simply to determine which hardware accelerator is the fastest.
+The purpose of these benchmarks is not simply to determine which hardware accelerator is the fastest.
 
-Instead, it illustrates an important principle of High Performance Computing:
+Instead, they illustrate a broader principle:
 
-> **There is no universally best hardware accelerator.**
+> **There is no universally best hardware accelerator or universally optimal scaling strategy.**
 
-The optimal hardware choice depends on factors such as:
+The optimal hardware and execution strategy depend on factors such as:
 
 - the workload;
-- the computational pattern;
-- the dataset size;
-- the degree of parallelism;
+- computational pattern;
+- dataset size;
+- degree of parallelism;
 - memory behavior;
+- data placement;
+- communication overhead;
 - application requirements;
-- the execution environment.
+- execution environment.
 
-For the JAX pairwise-distance workload measured here, the TPU achieved the lowest median execution time, followed by the GPU and then the CPU.
+For the original JAX pairwise-distance workload, the TPU achieved the lowest median execution time, followed by the GPU and then the CPU.
 
-However, this ranking is specific to this workload and experimental setup.
+The additional Stanford experiments demonstrate another important distinction: **device availability is not the same as effective device utilization**.
 
-A different algorithm, data size, computational pattern, memory-access behavior, or system constraint could produce a different result.
+Eight TPU devices only provide substantial aggregate performance when the workload is structured and distributed so that those devices can execute useful computation concurrently without excessive movement or synchronization overhead.
 
-Performance should therefore be evaluated in the context of the specific problem being solved rather than assuming that one accelerator is universally superior.
+Performance should therefore be evaluated not only in terms of the hardware being used, but also in terms of **how effectively the software maps the workload onto that hardware**.
 
 ---
 
