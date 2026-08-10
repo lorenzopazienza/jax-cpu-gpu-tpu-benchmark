@@ -22,13 +22,18 @@ The repository contains:
 - benchmark results exported as JSON files;
 - an aggregation notebook used to compare the three hardware platforms;
 - the presentation used during the lecture;
-- additional experiments comparing a Google Colab TPU environment with a Stanford TPU v5e 2×4 podslice.
+- additional experiments comparing a Google Colab TPU environment with a Stanford TPU v5e 2×4 podslice;
+- JAX/XLA profiling artifacts and Perfetto traces used to investigate multi-device TPU execution.
 
 The main benchmarking component evaluates the same JAX pairwise-distance workload on three different hardware architectures — CPU, NVIDIA GPU, and Google TPU — under equivalent experimental conditions.
 
 The objective is to provide a reproducible comparison of their execution performance while illustrating how different hardware architectures affect highly parallel numerical workloads.
 
-Following the lecture, additional TPU experiments were performed to investigate an important HPC question: **how does single-device TPU performance compare with a multi-device TPU configuration, and how much does workload placement affect scaling?**
+Following the lecture, additional TPU experiments were performed to investigate an important HPC question:
+
+> **How does single-device TPU performance compare with a multi-device TPU configuration, and how much does workload placement affect scaling?**
+
+The multi-device implementation was subsequently profiled using JAX/XLA profiling and Perfetto to identify the source of the performance overhead observed during naive multi-device execution.
 
 ---
 
@@ -53,6 +58,15 @@ jax-cpu-gpu-tpu-benchmark/
 │   ├── cpu_metrics.json
 │   ├── gpu_metrics.json
 │   └── tpu_metrics.json
+│
+├── profiling/
+│   └── naive_pmap/
+│       ├── README.md
+│       ├── barrier_overhead.png
+│       ├── device_timing_imbalance.png
+│       ├── naive_pmap_fusion_kernel_profile.png
+│       ├── perfetto_trace.json.gz
+│       └── stanford-v5e-naive-profile-lorenzo-tcz4z.xplane.pb
 │
 ├── presentation/
 │   └── Scaling_JAX_Workloads_on_Google_Kubernetes_Engine_Lorenzo_Pazienza.pdf
@@ -432,15 +446,123 @@ However, this experiment exposed an important HPC issue.
 
 Multi-device execution introduces additional costs associated with:
 
-- data placement;
-- sharding;
+- workload placement;
 - dispatch;
 - synchronization;
+- runtime coordination;
 - coordination between devices.
 
 For this relatively small workload, these overheads dominated the useful computation in the naive multi-device implementation.
 
-The result therefore motivated a third experiment designed to isolate computation from initial data-placement overhead.
+The result therefore motivated both a profiling analysis of the naive implementation and a third experiment designed to isolate computation from initial data-placement overhead.
+
+---
+
+# Profiling the Naive Multi-Device Execution
+
+To understand why the naive eight-device `pmap` implementation performed worse than the single-device Colab execution, the Stanford workload was profiled using the **JAX/XLA profiler** and analyzed with **Perfetto**.
+
+The profiling artifacts are included in:
+
+```text
+profiling/naive_pmap/
+```
+
+The complete trace is provided as:
+
+```text
+perfetto_trace.json.gz
+```
+
+and can be opened in the Perfetto trace viewer for detailed inspection.
+
+The profiling analysis focuses on three aspects:
+
+1. synchronization behavior;
+2. device timing;
+3. execution of the underlying compute kernel.
+
+---
+
+## Barrier and Synchronization Overhead
+
+The trace shows repeated `barrier-cores` regions across the TPU execution timeline.
+
+![Barrier overhead](profiling/naive_pmap/barrier_overhead.png)
+
+A representative `barrier-cores` interval lasts approximately **9 ms**, which is large relative to the duration of the useful compute kernels observed in the same execution.
+
+This indicates that a significant portion of the naive multi-device execution is associated with synchronization and runtime coordination rather than matrix multiplication itself.
+
+No explicit `all-reduce` or `all-gather` operation was observed in the inspected XLA operations.
+
+The profiling evidence therefore points primarily to synchronization and coordination overhead as the visible issue in the selected trace, rather than demonstrating that a specific collective communication primitive is responsible for the slowdown.
+
+---
+
+## Device Timing Imbalance
+
+The trace also shows that execution across the TPU devices is not perfectly aligned.
+
+![Device timing imbalance](profiling/naive_pmap/device_timing_imbalance.png)
+
+The useful compute regions on different TPU devices can begin and complete at different times.
+
+In a synchronous multi-device workload, synchronization points must account for the participating execution paths before the program can proceed.
+
+Consequently, timing differences between devices can contribute additional wall-clock overhead when synchronization occurs frequently.
+
+This illustrates an important property of synchronous parallel systems: application performance depends not only on the speed of individual compute kernels, but also on how efficiently execution is coordinated across the participating devices.
+
+---
+
+## Compute Kernel Profile
+
+Inspection of the XLA operations associated with the workload identifies the fused operation `fusion.2`.
+
+![Naive pmap fusion kernel](profiling/naive_pmap/naive_pmap_fusion_kernel_profile.png)
+
+A representative execution of this fused operation lasts approximately:
+
+```text
+709 µs
+```
+
+The profiler reports approximately:
+
+```text
+137.44 GFLOPs
+```
+
+for the selected operation.
+
+The useful compute operation therefore executes on a sub-millisecond timescale, while representative synchronization regions in the same trace operate on a multi-millisecond timescale.
+
+This contrast helps explain why the naive `pmap` implementation scales poorly despite having eight TPU devices available.
+
+The problem is not simply the computational capability of the individual TPU devices. Instead, the amount of useful computation performed between synchronization and runtime coordination events is too small to efficiently amortize the associated multi-device overhead.
+
+---
+
+## Profiling Interpretation
+
+The Perfetto analysis refines the interpretation of Experiment 2.
+
+The poor performance of the naive implementation should not simply be attributed to the TPU devices themselves.
+
+The useful compute kernels execute relatively quickly.
+
+Instead, the trace shows repeated synchronization and runtime coordination around those kernels.
+
+A representative fused compute operation executes in approximately **709 µs**, while a representative `barrier-cores` interval lasts approximately **9 ms**.
+
+For a workload consisting of only one independent matrix multiplication per device, the amount of useful computation between synchronization points is therefore relatively small compared with the surrounding multi-device overhead.
+
+The profiling results provide direct evidence for a central HPC principle:
+
+> **Adding parallel hardware is beneficial only when the useful computation is large enough, and structured appropriately, to amortize the cost of coordinating that hardware.**
+
+This analysis motivated Experiment 3, where the input data was explicitly sharded and placed on the TPU devices before entering the timed execution region.
 
 ---
 
@@ -501,7 +623,7 @@ Relative to an ideal linear 8× scaling from eight devices, this corresponds to 
 5.72 / 8 ≈ 71.5%
 ```
 
-This is not expected to reach a perfect 8× because real multi-device systems still incur runtime, dispatch, synchronization, and other system overheads.
+Perfect 8× scaling is not expected because real multi-device systems still incur runtime, dispatch, synchronization, and other system overheads.
 
 ---
 
@@ -510,7 +632,8 @@ This is not expected to reach a perfect 8× because real multi-device systems st
 | Experiment | Colab | Stanford v5e | Main Observation |
 |---|---:|---:|---|
 | Single matmul latency | 0.8984 ms | 0.9812 ms | Similar single-operation latency |
-| 8-matmul naive multi-device throughput | 1060.57 matmuls/s | 641.73 matmuls/s | Multi-device overhead dominates |
+| 8-matmul naive multi-device throughput | 1060.57 matmuls/s | 641.73 matmuls/s | Synchronization/coordination overhead dominates |
+| Naive `pmap` profiling | — | ~709 µs compute kernel vs ~9 ms representative barrier | Useful compute is small relative to synchronization |
 | 8-matmul pre-sharded throughput | 1060.57 matmuls/s | **6061.16 matmuls/s** | Stanford achieves **~5.72×** throughput |
 
 The progression across these experiments demonstrates that simply having access to more accelerator devices does not automatically produce higher application performance.
@@ -527,7 +650,13 @@ The additional TPU experiments illustrate a central principle of High Performanc
 
 The first experiment showed that exposing eight TPU devices does not make a single non-sharded matrix multiplication eight times faster.
 
-The second experiment demonstrated that naive multi-device execution can even perform worse than optimized single-device execution when distribution and synchronization overhead dominate useful computation.
+The second experiment demonstrated that naive multi-device execution can even perform worse than optimized single-device execution when synchronization and runtime coordination overhead dominate useful computation.
+
+Perfetto profiling provided direct evidence for this interpretation.
+
+The trace showed repeated multi-millisecond `barrier-cores` regions surrounding substantially shorter compute operations. A representative fused compute operation executed in approximately **709 µs**, while a representative synchronization interval lasted approximately **9 ms**.
+
+This makes the central bottleneck visible: the devices are capable of executing their assigned computation quickly, but the workload does not contain enough useful computation per device to efficiently amortize the synchronization and coordination costs of the naive multi-device execution.
 
 The third experiment showed the opposite behavior once the data was explicitly placed and sharded before measurement.
 
@@ -542,9 +671,45 @@ The sequence of experiments demonstrates the importance of:
 - explicit sharding;
 - synchronization;
 - accelerator utilization;
+- runtime coordination;
 - measurement methodology.
 
 These factors can determine whether additional hardware produces a speedup or becomes an additional source of overhead.
+
+---
+
+# Profiling Artifacts
+
+The raw profiling material for the naive Stanford `pmap` implementation is preserved in:
+
+```text
+profiling/naive_pmap/
+```
+
+The directory includes:
+
+```text
+README.md
+barrier_overhead.png
+device_timing_imbalance.png
+naive_pmap_fusion_kernel_profile.png
+perfetto_trace.json.gz
+stanford-v5e-naive-profile-lorenzo-tcz4z.xplane.pb
+```
+
+The screenshots document the key observations discussed above, while `perfetto_trace.json.gz` contains the trace used for the Perfetto analysis.
+
+The XPlane profiling artifact:
+
+```text
+stanford-v5e-naive-profile-lorenzo-tcz4z.xplane.pb
+```
+
+is also retained to preserve the profiler output generated during the Stanford TPU experiment.
+
+The local profiling README explains the purpose of each artifact and summarizes the main observations from the trace.
+
+These files make it possible to inspect the profiling evidence independently rather than relying only on the summarized performance measurements reported in this README.
 
 ---
 
@@ -569,7 +734,13 @@ The additional Colab-side TPU experiments are contained in:
 benchmarks/TPU_Colab_vs_Stanford.ipynb
 ```
 
-The Stanford multi-device experiments require access to the corresponding Stanford TPU cluster environment and therefore cannot be reproduced using a standard Google Colab runtime alone.
+The Stanford multi-device experiments and profiling analysis require access to the corresponding Stanford TPU cluster environment and therefore cannot be reproduced using a standard Google Colab runtime alone.
+
+The saved Perfetto trace can, however, be inspected independently using:
+
+```text
+profiling/naive_pmap/perfetto_trace.json.gz
+```
 
 Because cloud hardware allocation, runtime configuration, software versions, and system load can vary between sessions, reproduced timing measurements may differ from the values reported here.
 
@@ -591,15 +762,23 @@ The optimal hardware and execution strategy depend on factors such as:
 - degree of parallelism;
 - memory behavior;
 - data placement;
+- synchronization frequency;
+- runtime coordination;
 - communication overhead;
 - application requirements;
 - execution environment.
 
 For the original JAX pairwise-distance workload, the TPU achieved the lowest median execution time, followed by the GPU and then the CPU.
 
-The additional Stanford experiments demonstrate another important distinction: **device availability is not the same as effective device utilization**.
+The additional Stanford experiments demonstrate another important distinction:
 
-Eight TPU devices only provide substantial aggregate performance when the workload is structured and distributed so that those devices can execute useful computation concurrently without excessive movement or synchronization overhead.
+> **Device availability is not the same as effective device utilization.**
+
+Eight TPU devices only provide substantial aggregate performance when the workload is structured and distributed so that those devices can execute useful computation concurrently without excessive synchronization and runtime overhead.
+
+The naive `pmap` experiment demonstrates the failure case: additional devices were available and executing useful kernels, yet overall performance was worse because the useful computation was too small relative to the surrounding coordination cost.
+
+The pre-sharded experiment demonstrates the opposite case. Once workload placement was improved and data was resident on the TPU devices before measurement, the same eight-device environment achieved approximately **5.72× higher throughput** than the single-device Colab execution.
 
 Performance should therefore be evaluated not only in terms of the hardware being used, but also in terms of **how effectively the software maps the workload onto that hardware**.
 
