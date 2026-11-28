@@ -1,803 +1,192 @@
 # JAX CPU vs GPU vs TPU Benchmark
 
-**Stanford University**  
-Summer Session 2026 – IHP
-
-**Course:** Introduction to High Performance Computing and AI Systems  
-**Student:** Lorenzo Pazienza  
-**Professors:** Steve Jones, Mourad Bouache
+**Stanford University, Summer Session 2026 (International Honors Program)**
+**Course:** ME 344 Introduction to High Performance Computing
+**Instructors:** Steve Jones and Mourad Bouache (Lecturer)
+**Author:** Lorenzo Pazienza
 
 ---
 
-# Overview
+## Overview
 
-This repository contains the benchmarking material prepared for a student-led lecture in the Stanford University course **Introduction to High Performance Computing and AI Systems**.
+This repository contains the material for my part of an ME 344 lecture on 7 August 2026, which I co-delivered at the invitation of lecturer Mourad Bouache. My part covered hardware acceleration and JAX benchmarking across CPUs, GPUs, and TPUs, using the benchmarks I had built for the course assignment on deploying and benchmarking a JAX workload on Google Kubernetes Engine (GKE).
 
-The lecture, titled **Scaling JAX Workloads on Google Kubernetes Engine**, covers deployment, performance benchmarking, hardware acceleration, and the execution of JAX workloads across different computing architectures.
+The repository has two parts:
 
-The repository contains:
-
-- benchmark implementations for CPU, GPU, and TPU;
-- the dataset used throughout the experiments;
-- benchmark results exported as JSON files;
-- an aggregation notebook used to compare the three hardware platforms;
-- the presentation used during the lecture;
-- additional experiments comparing a Google Colab TPU environment with a Stanford TPU v5e 2×4 podslice;
-- JAX/XLA profiling artifacts and Perfetto traces used to investigate multi-device TPU execution.
-
-The main benchmarking component evaluates the same JAX pairwise-distance workload on three different hardware architectures — CPU, NVIDIA GPU, and Google TPU — under equivalent experimental conditions.
-
-The objective is to provide a reproducible comparison of their execution performance while illustrating how different hardware architectures affect highly parallel numerical workloads.
-
-Following the lecture, additional TPU experiments were performed to investigate an important HPC question:
-
-> **How does single-device TPU performance compare with a multi-device TPU configuration, and how much does workload placement affect scaling?**
-
-The multi-device implementation was subsequently profiled using JAX/XLA profiling and Perfetto to identify the source of the performance overhead observed during naive multi-device execution.
+- **Part I: Lecture (7 August 2026).** The same JAX pairwise-distance workload (a vectorized k-nearest-neighbors pipeline) benchmarked on a CPU, a GPU, and a TPU with the same method, plus the slides I presented.
+- **Part II: Follow-up after the lecture.** After the lecture, a classmate asked whether the free TPU on Google Colab could compete with the course's eight-chip TPU slice. These experiments answer that question, and I shared the results with the class. The naive multi-device run was then profiled to find out where its time went.
 
 ---
 
-# Repository Structure
+## Repository structure
 
 ```text
 jax-cpu-gpu-tpu-benchmark/
-│
 ├── benchmarks/
-│   ├── CPU_Benchmark.ipynb
-│   ├── GPU_Benchmark.ipynb
-│   ├── TPU_Benchmark.ipynb
-│   └── TPU_Colab_vs_Stanford.ipynb
-│
+│   ├── cpu_Benchmark.ipynb
+│   ├── gpu_Benchmark.ipynb
+│   ├── tpu_Benchmark.ipynb
+│   └── tpu_Colab_vs_Stanford.ipynb      (Part II, Colab side)
 ├── aggregation/
-│   └── Aggregation_Benchmarks.ipynb
-│
+│   └── aggregation_Benchmarks.ipynb
 ├── dataset/
 │   └── Churn_Dataset.csv
-│
 ├── results/
 │   ├── cpu_metrics.json
 │   ├── gpu_metrics.json
 │   └── tpu_metrics.json
-│
 ├── profiling/
-│   └── naive_pmap/
+│   └── naive_pmap/                      (Part II, profiling)
 │       ├── README.md
 │       ├── barrier_overhead.png
 │       ├── device_timing_imbalance.png
-│       ├── naive_pmap_fusion_kernel_profile.png
+│       ├── per_device_timeline.png
 │       ├── perfetto_trace.json.gz
 │       └── stanford-v5e-naive-profile-lorenzo-tcz4z.xplane.pb
-│
 ├── presentation/
 │   └── Scaling_JAX_Workloads_on_Google_Kubernetes_Engine_Lorenzo_Pazienza.pdf
-│
 ├── LICENSE
-├── .gitignore
 └── README.md
 ```
 
 ---
 
-# Lecture Presentation
+# Part I: Lecture (7 August 2026)
 
-The presentation accompanying the benchmark and used during the student-led lecture is available here:
+## Slides
 
-**[Scaling JAX Workloads on Google Kubernetes Engine](presentation/Scaling_JAX_Workloads_on_Google_Kubernetes_Engine_Lorenzo_Pazienza.pdf)**
+The slides I presented are in [`presentation/`](presentation/Scaling_JAX_Workloads_on_Google_Kubernetes_Engine_Lorenzo_Pazienza.pdf). They cover the course assignment (running the workload on the course's GKE cluster, where the TPU job stayed pending because no matching TPU resources were available), the move to Google Colab, the benchmark method, and the CPU, GPU, and TPU comparison.
 
-The lecture covers the deployment and execution of JAX workloads on Google Kubernetes Engine, performance benchmarking, hardware acceleration, and the experimental comparison of CPU, GPU, and TPU execution.
+## Hardware
 
----
+All three runs used Google Colab runtimes, as reported by the notebooks:
 
-# Part I — CPU vs GPU vs TPU Benchmark
+| Platform | Hardware |
+|---|---|
+| CPU | Intel Xeon, 2 logical CPUs, 13.6 GB RAM |
+| GPU | NVIDIA Tesla T4, 15 GB |
+| TPU | Google TPU v5e (reported by JAX as "TPU v5 lite"), 1 chip |
 
-## Experimental Objective
+## Method
 
-The original benchmark evaluates the same JAX pairwise-distance workload on CPU, GPU, and TPU.
+Every run uses the same dataset, preprocessing, train/test split, and JAX implementation. Inputs are placed on the device with `jax.device_put()` before timing, so host-to-device transfers are excluded. Each benchmark:
 
-To ensure a fair comparison, every execution uses:
+- runs warm-up iterations first, so JIT/XLA compilation is not timed;
+- times each execution with `block_until_ready()` and a high-resolution timer;
+- reports the median (primary metric), mean, minimum, standard deviation, and interquartile range;
+- exports all timings to a JSON file.
 
-- the same dataset;
-- the same preprocessing pipeline;
-- the same train/test split;
-- the same JAX implementation;
-- the same benchmark methodology;
-- the same workload.
+The median is the primary metric because Colab is a shared environment: a few slow runs can move the mean, while the median stays close to the typical run.
 
-For every hardware platform, the benchmark performs:
+## Results
 
-- **10 warm-up iterations** to remove JIT/XLA compilation and initialization overhead;
-- **100 measured executions**;
-- explicit synchronization using `block_until_ready()`;
-- automatic computation of benchmark statistics;
-- automatic export of benchmark metrics to a JSON file.
+Two runs are reported. The slides show the run presented in the lecture (5 warm-up and 50 measured executions). The JSON files in `results/` contain a run with 10 warm-up and 100 measured executions.
 
----
+| Median execution time | Lecture run (slides) | `results/` run |
+|---|---:|---:|
+| CPU | 5.83 ms | 20.29 ms |
+| GPU (T4) | 0.53 ms | 0.50 ms |
+| TPU (v5e, 1 chip) | 0.22 ms | 0.20 ms |
+| CPU / GPU | 11× | 40× |
+| CPU / TPU | 27× | 102× |
+| GPU / TPU | 2.4× | 2.5× |
 
-# Prerequisites
+The GPU and TPU times are stable across runs, and the TPU was about 2.4 to 2.5 times as fast as the T4 GPU in both. The CPU times are not: in the `results/` run the CPU timings range from 6.9 ms to 45.3 ms (interquartile range 15.3 to 34.5 ms), so the CPU speedups depend heavily on the state of the shared Colab CPU and should be read as a range, not a single number. The output saved in the TPU notebooks comes from a different run (median 0.23 ms).
 
-The original CPU/GPU/TPU benchmarks are designed to be executed in **Google Colab**, where CPU, GPU, and TPU runtimes can be selected independently.
+These results apply to this workload and these Colab runtimes only; they are not general performance ratios between CPUs, GPUs, and TPUs.
 
-Before running the benchmarks, clone or download this repository and make the required files available in Google Colab.
+## Running Part I
 
-Inside **Google Drive → MyDrive**, create a folder named:
+The benchmarks are designed for Google Colab, which exposes one accelerator per session, so there is one notebook per platform.
 
-```text
-CPU_vs_GPU_vs_TPU
-```
+1. In Google Drive, create `MyDrive/CPU_vs_GPU_vs_TPU/` and copy `dataset/Churn_Dataset.csv` into it.
+2. Run `benchmarks/cpu_Benchmark.ipynb` on a CPU runtime, `benchmarks/gpu_Benchmark.ipynb` on a GPU runtime, and `benchmarks/tpu_Benchmark.ipynb` on a TPU runtime. Each writes `cpu_metrics.json`, `gpu_metrics.json`, or `tpu_metrics.json` to that folder.
+3. Copy the cells of `aggregation/aggregation_Benchmarks.ipynb` to the end of the last notebook you ran and execute them to compare the three platforms. (The aggregation notebook is not meant to run on its own, because Colab allows one accelerator per session.)
 
-Then copy:
-
-```text
-dataset/Churn_Dataset.csv
-```
-
-into that folder.
-
-The initial structure should therefore be:
-
-```text
-MyDrive/
-└── CPU_vs_GPU_vs_TPU/
-    └── Churn_Dataset.csv
-```
-
-The benchmark notebooks use this location to access the dataset and store the generated benchmark metrics.
+Timings will differ between sessions, because cloud hardware allocation, software versions, and load vary.
 
 ---
 
-# Execution Workflow
+# Part II: Follow-up after the lecture
 
-Google Colab exposes **only one hardware accelerator at a time**.
+## Question and setup
 
-For this reason, the original benchmark is divided into three independent notebooks.
+After the lecture, a classmate asked whether the free TPU on Google Colab could compete with the course's TPU slice. Both use the **same TPU generation**:
 
-Each notebook executes the same preprocessing, JAX workload, and benchmarking methodology while applying the configuration and checks required for its specific hardware backend.
+| Environment | Hardware | TPU chips visible to JAX |
+|---|---|---:|
+| Google Colab | TPU v5e ("TPU v5 lite"), JAX 0.7.2 | 1 |
+| Stanford course cluster | TPU v5e 2×4 slice | 8 |
 
----
+So the comparison is one v5e chip against eight. The Colab side is in `benchmarks/tpu_Colab_vs_Stanford.ipynb`. The Stanford-side scripts were run on the course cluster and are not included in this repository; the Stanford numbers below are from those runs, and the profiling artifacts of the naive run are in `profiling/naive_pmap/`.
 
-## Step 1 — CPU Benchmark
+All experiments use `float32` inputs, 10 warm-up and 100 measured runs, and `block_until_ready()`.
 
-Open:
+## Experiment 1: one 4096 × 4096 matrix multiplication
 
-```text
-benchmarks/CPU_Benchmark.ipynb
-```
+The Stanford run was not distributed across the eight chips, so this compares single-chip latency.
 
-Use a **CPU runtime** in Google Colab and execute the notebook.
-
-The benchmark automatically generates:
-
-```text
-cpu_metrics.json
-```
-
-inside:
-
-```text
-MyDrive/CPU_vs_GPU_vs_TPU/
-```
-
----
-
-## Step 2 — GPU Benchmark
-
-Open:
-
-```text
-benchmarks/GPU_Benchmark.ipynb
-```
-
-Select a **GPU runtime** in Google Colab and execute the notebook.
-
-The benchmark automatically generates:
-
-```text
-gpu_metrics.json
-```
-
-inside:
-
-```text
-MyDrive/CPU_vs_GPU_vs_TPU/
-```
-
----
-
-## Step 3 — TPU Benchmark
-
-Open:
-
-```text
-benchmarks/TPU_Benchmark.ipynb
-```
-
-Select a **TPU runtime** in Google Colab and execute the notebook.
-
-The benchmark automatically generates:
-
-```text
-tpu_metrics.json
-```
-
-inside:
-
-```text
-MyDrive/CPU_vs_GPU_vs_TPU/
-```
-
----
-
-## Expected Google Drive Structure
-
-After all three benchmarks have been executed:
-
-```text
-MyDrive/
-└── CPU_vs_GPU_vs_TPU/
-    ├── Churn_Dataset.csv
-    ├── cpu_metrics.json
-    ├── gpu_metrics.json
-    └── tpu_metrics.json
-```
-
-These JSON files contain the timing measurements and summary statistics generated by each benchmark.
-
----
-
-## Step 4 — Aggregate Results
-
-After the CPU, GPU, and TPU benchmark notebooks have generated their corresponding JSON files, use the code contained in:
-
-```text
-aggregation/Aggregation_Benchmarks.ipynb
-```
-
-The aggregation code:
-
-- loads the three benchmark JSON files;
-- compares CPU, GPU, and TPU performance;
-- computes hardware speedups;
-- prints the final benchmark statistics;
-- produces the performance summary used during the lecture.
-
-> **Important**
->
-> Google Colab allows only one hardware accelerator per session.
->
-> Therefore, `Aggregation_Benchmarks.ipynb` is not intended to be executed as a standalone notebook.
->
-> After completing the last hardware benchmark notebook — CPU, GPU, or TPU — copy the cells from `Aggregation_Benchmarks.ipynb` and paste them at the end of that notebook.
->
-> The aggregation code will automatically load:
->
-> ```text
-> cpu_metrics.json
-> gpu_metrics.json
-> tpu_metrics.json
-> ```
->
-> from:
->
-> ```text
-> MyDrive/CPU_vs_GPU_vs_TPU/
-> ```
-
----
-
-# Benchmark Methodology
-
-The benchmark is designed to measure **steady-state execution performance** rather than compilation or data-transfer overhead.
-
-To make the comparison as consistent as possible:
-
-- host-to-device memory transfers are excluded from the timed section;
-- JAX/XLA compilation and initialization overhead is removed through warm-up iterations;
-- **10 warm-up executions** are performed before collecting measurements;
-- **100 timed executions** are collected for each hardware platform;
-- every timed execution is synchronized using `block_until_ready()`;
-- execution time is measured using a high-resolution Python performance timer.
-
-Each benchmark computes:
-
-- Median
-- Mean
-- Minimum
-- Standard Deviation
-- Interquartile Range (P25–P75)
-
-The timing arrays are also preserved in the corresponding JSON result files.
-
----
-
-# Why Median Is the Primary Metric
-
-Although both the mean and median are reported, the **median** is used as the primary metric when comparing hardware performance.
-
-Google Colab operates in a shared cloud environment. Execution times can occasionally fluctuate because of factors such as:
-
-- resource contention;
-- runtime scheduling;
-- background system activity;
-- temporary infrastructure variability.
-
-A small number of unusually slow executions can noticeably increase the arithmetic mean even when most executions remain stable.
-
-The median is substantially less sensitive to these sporadic outliers and therefore provides a more robust representation of typical steady-state execution time.
-
-The mean, standard deviation, minimum, and interquartile range are still reported to characterize the complete timing distribution.
-
----
-
-# CPU vs GPU vs TPU Results
-
-The benchmark measurements generated during the original experiments are included in:
-
-```text
-results/
-├── cpu_metrics.json
-├── gpu_metrics.json
-└── tpu_metrics.json
-```
-
-The measured median execution times were approximately:
-
-| Hardware | Median Execution Time |
+| Environment | Median latency |
 |---|---:|
-| CPU | 20.2898 ms |
-| GPU | 0.5024 ms |
-| TPU | 0.1997 ms |
+| Colab, 1 chip | 0.898 ms |
+| Stanford, 1 of 8 chips used | 0.981 ms |
 
-Using the median as the reference metric, these measurements correspond to approximately:
+As expected for the same chip, the latencies are similar.
 
-- **40× speedup** from CPU to GPU;
-- **102× speedup** from CPU to TPU;
-- **2.5× speedup** from GPU to TPU.
+## Experiment 2: eight independent 4096 × 4096 matrix multiplications, naive
 
-These results apply specifically to the JAX pairwise-distance workload and execution environments used for these measurements.
-
-They should not be interpreted as universal performance ratios between CPU, GPU, and TPU hardware.
-
----
-
-# Part II — Google Colab TPU vs Stanford v5e
-
-Following a post-lecture discussion, an additional series of experiments was performed to compare TPU execution in **Google Colab** with a **Stanford TPU v5e 2×4 podslice**.
-
-These experiments are separate from the CPU/GPU/TPU pairwise-distance benchmark described above.
-
-The goal was to investigate the difference between:
-
-1. single-operation TPU latency;
-2. naive multi-device execution;
-3. explicitly sharded multi-device execution.
-
-The Colab-side implementation and results are included in:
-
-```text
-benchmarks/TPU_Colab_vs_Stanford.ipynb
-```
-
----
-
-# Experiment 1 — Single-Operation Baseline
-
-The first experiment measured a single dense matrix multiplication.
-
-Configuration:
-
-- matrix size: `4096 × 4096`;
-- data type: `float32`;
-- 10 warm-up executions;
-- 100 measured executions;
-- synchronization using `block_until_ready()`.
-
-The environments exposed:
-
-| Environment | TPU Devices Visible to JAX |
-|---|---:|
-| Google Colab | 1 |
-| Stanford v5e 2×4 podslice | 8 |
-
-The Stanford workload was intentionally **not explicitly distributed across all eight devices** in this experiment.
-
-It therefore represents a single-operation latency baseline rather than a test of aggregate eight-device throughput.
-
-Measured median latency:
-
-| Environment | Median Latency |
-|---|---:|
-| Google Colab TPU | 0.8984 ms |
-| Stanford v5e | 0.9812 ms |
-
-The two environments therefore exhibited similar latency for this individual matrix multiplication.
-
-This result should not be interpreted as evidence that eight TPU devices provide no performance advantage. The additional Stanford devices were not being used to accelerate this single, non-sharded operation.
-
-The experiment instead establishes a baseline before introducing explicit multi-device execution.
-
----
-
-# Experiment 2 — Naive Multi-Device Execution
-
-The second experiment increased the total workload to **eight independent matrix multiplications**.
-
-Configuration:
-
-- 8 independent matrices;
-- each matrix: `4096 × 4096`;
-- data type: `float32`;
-- 10 warm-up executions;
-- 100 measured runs.
-
-In Google Colab, the eight matrices were executed as a vectorized batch on the single TPU device.
-
-On Stanford, the workload was distributed across the eight available TPU devices using `pmap`.
-
-Measured results:
-
-| Environment | Strategy | Median Batch Time | Median Throughput |
+| Environment | Strategy | Median time per batch | Median throughput |
 |---|---|---:|---:|
-| Google Colab TPU | 1 TPU, vectorized batch | 7.5431 ms | 1060.57 matmuls/s |
-| Stanford v5e 2×4 | 8 TPU devices, `pmap` | ~12.47 ms | 641.73 matmuls/s |
+| Colab, 1 chip | `vmap` batch, inputs created on the chip | 7.54 ms | 1,061 matmuls/s |
+| Stanford, 8 chips | `pmap`, inputs not pre-placed on the chips | about 12.5 ms | 642 matmuls/s |
 
-At first sight, the single-device Colab execution appeared faster.
+The eight-chip run was slower than the single chip. The two runs also differ in where the inputs start: on Colab they are created directly on the chip, while the naive Stanford version passed `pmap` an input that was not already split across the chips.
 
-However, this experiment exposed an important HPC issue.
+## Profiling the naive run
 
-Multi-device execution introduces additional costs associated with:
+The naive Stanford run was profiled with the JAX/XLA profiler and inspected in Perfetto (`profiling/naive_pmap/perfetto_trace.json.gz`, 5 profiled steps). The trace shows:
 
-- workload placement;
-- dispatch;
-- synchronization;
-- runtime coordination;
-- coordination between devices.
+- **The computation itself is short and simultaneous.** The matrix multiplication (`fusion.2`) runs for about 709 µs on every chip, and all eight chips run it at the same time.
+- **Most of each step is waiting.** Before the multiplication, each chip sits in a `barrier-cores` region, where a chip waits until all eight chips have reached the same point. These waits range from a few microseconds to about 9.3 ms.
+- **The chips start at different times.** All chips leave the barrier together, but they enter it about 1.4 ms apart, one after another: the chip that starts first waits about 9 ms, the one that starts last almost not at all. The order changes from step to step.
 
-For this relatively small workload, these overheads dominated the useful computation in the naive multi-device implementation.
+![Per-device timeline of the naive pmap run](profiling/naive_pmap/per_device_timeline.png)
 
-The result therefore motivated both a profiling analysis of the naive implementation and a third experiment designed to isolate computation from initial data-placement overhead.
+With eight chips starting about 1.4 ms apart, the last chip begins roughly 10 ms after the first, and adding the 0.7 ms multiplication gives a step of about 11 to 12.5 ms, which matches the measured batch time. My interpretation is that the staggered start comes from the input handling in the naive version: on every step the trace shows the input being split on chip 0 (`jit__multi_slice`) and handed out to the other chips (`shard_args`) before each chip's program can start. This is an interpretation of the trace; the trace shows no `all-reduce` or `all-gather`, so no collective communication operation is responsible.
 
----
+**Precision note.** At 137.44 GFLOP per multiplication (as reported by the profiler) and about 709 µs, each chip ran at about 194 TFLOP/s, close to the TPU v5e's peak of about 197 TFLOP/s in bfloat16. This is consistent with JAX's default matrix-multiplication precision on TPUs, under which `float32` inputs are multiplied in a single bfloat16 pass rather than in full `float32`.
 
-# Profiling the Naive Multi-Device Execution
+## Experiment 3: eight multiplications, inputs pre-sharded
 
-To understand why the naive eight-device `pmap` implementation performed worse than the single-device Colab execution, the Stanford workload was profiled using the **JAX/XLA profiler** and analyzed with **Perfetto**.
+The Stanford version was changed so that the eight input matrices were split across the eight chips (one per chip) and placed there before the timed region.
 
-The profiling artifacts are included in:
+| Environment | Median time per batch | Median throughput |
+|---|---:|---:|
+| Colab, 1 chip | 7.54 ms | 1,061 matmuls/s |
+| Stanford, 8 chips, pre-sharded | about 1.32 ms | 6,061 matmuls/s |
 
-```text
-profiling/naive_pmap/
-```
+Stanford run details: P25 1.304 ms, P75 1.338 ms, min 1.263 ms, max 1.397 ms; mean throughput 6,055 matmuls/s.
 
-The complete trace is provided as:
+With the inputs already on the chips, the eight chips delivered about **5.7 times** the throughput of the single Colab chip. Because both use TPU v5e chips, this corresponds to a scaling efficiency of about 5.72 / 8 ≈ 72%. The comparison still mixes two environments (different hosts and software versions), so the exact figure should be read with that in mind.
 
-```text
-perfetto_trace.json.gz
-```
+## Summary
 
-and can be opened in the Perfetto trace viewer for detailed inspection.
+| Experiment | Colab, 1 × v5e | Stanford, 8 × v5e |
+|---|---:|---:|
+| One matmul, latency | 0.898 ms | 0.981 ms (1 chip used) |
+| 8 matmuls, naive | 1,061 matmuls/s | 642 matmuls/s |
+| 8 matmuls, pre-sharded | 1,061 matmuls/s | **6,061 matmuls/s (about 5.7×)** |
 
-The profiling analysis focuses on three aspects:
-
-1. synchronization behavior;
-2. device timing;
-3. execution of the underlying compute kernel.
+Having eight chips did not help until the data was placed on them before the computation: in the naive version, each step spent most of its time getting the chips started, not multiplying matrices.
 
 ---
 
-## Barrier and Synchronization Overhead
+## License
 
-The trace shows repeated `barrier-cores` regions across the TPU execution timeline.
+The benchmark code written for this repository is released under the MIT License (see [`LICENSE`](LICENSE)). Course-provided material, including the dataset and the assignment templates in the notebooks, remains subject to its own terms and is not relicensed here.
 
-![Barrier overhead](profiling/naive_pmap/barrier_overhead.png)
+## Contact
 
-A representative `barrier-cores` interval lasts approximately **9 ms**, which is large relative to the duration of the useful compute kernels observed in the same execution.
-
-This indicates that a significant portion of the naive multi-device execution is associated with synchronization and runtime coordination rather than matrix multiplication itself.
-
-No explicit `all-reduce` or `all-gather` operation was observed in the inspected XLA operations.
-
-The profiling evidence therefore points primarily to synchronization and coordination overhead as the visible issue in the selected trace, rather than demonstrating that a specific collective communication primitive is responsible for the slowdown.
-
----
-
-## Device Timing Imbalance
-
-The trace also shows that execution across the TPU devices is not perfectly aligned.
-
-![Device timing imbalance](profiling/naive_pmap/device_timing_imbalance.png)
-
-The useful compute regions on different TPU devices can begin and complete at different times.
-
-In a synchronous multi-device workload, synchronization points must account for the participating execution paths before the program can proceed.
-
-Consequently, timing differences between devices can contribute additional wall-clock overhead when synchronization occurs frequently.
-
-This illustrates an important property of synchronous parallel systems: application performance depends not only on the speed of individual compute kernels, but also on how efficiently execution is coordinated across the participating devices.
-
----
-
-## Compute Kernel Profile
-
-Inspection of the XLA operations associated with the workload identifies the fused operation `fusion.2`.
-
-![Naive pmap fusion kernel](profiling/naive_pmap/naive_pmap_fusion_kernel_profile.png)
-
-A representative execution of this fused operation lasts approximately:
-
-```text
-709 µs
-```
-
-The profiler reports approximately:
-
-```text
-137.44 GFLOPs
-```
-
-for the selected operation.
-
-The useful compute operation therefore executes on a sub-millisecond timescale, while representative synchronization regions in the same trace operate on a multi-millisecond timescale.
-
-This contrast helps explain why the naive `pmap` implementation scales poorly despite having eight TPU devices available.
-
-The problem is not simply the computational capability of the individual TPU devices. Instead, the amount of useful computation performed between synchronization and runtime coordination events is too small to efficiently amortize the associated multi-device overhead.
-
----
-
-## Profiling Interpretation
-
-The Perfetto analysis refines the interpretation of Experiment 2.
-
-The poor performance of the naive implementation should not simply be attributed to the TPU devices themselves.
-
-The useful compute kernels execute relatively quickly.
-
-Instead, the trace shows repeated synchronization and runtime coordination around those kernels.
-
-A representative fused compute operation executes in approximately **709 µs**, while a representative `barrier-cores` interval lasts approximately **9 ms**.
-
-For a workload consisting of only one independent matrix multiplication per device, the amount of useful computation between synchronization points is therefore relatively small compared with the surrounding multi-device overhead.
-
-The profiling results provide direct evidence for a central HPC principle:
-
-> **Adding parallel hardware is beneficial only when the useful computation is large enough, and structured appropriately, to amortize the cost of coordinating that hardware.**
-
-This analysis motivated Experiment 3, where the input data was explicitly sharded and placed on the TPU devices before entering the timed execution region.
-
----
-
-# Experiment 3 — Pre-Sharded Multi-Device Execution
-
-The third experiment changed the Stanford implementation so that the workload was **explicitly sharded and placed across the eight TPU devices before the timed region**.
-
-The batch dimension was partitioned across the Stanford TPU devices, allowing each TPU device to own one `4096 × 4096` matrix.
-
-The host-to-device transfer and initial sharding operations were completed before performance measurement began.
-
-The timed region therefore focused on execution of the already distributed workload.
-
-Configuration:
-
-- 8 independent matrix multiplications;
-- each matrix: `4096 × 4096`;
-- one matrix assigned to each Stanford TPU device;
-- `float32`;
-- input explicitly pre-sharded;
-- data resident on TPU devices before timing;
-- 10 warm-up executions;
-- 100 measured executions;
-- explicit synchronization.
-
-Stanford measured:
-
-```text
-P25:               1.3042 ms
-P75:               1.3382 ms
-Min:               1.2633 ms
-Max:               1.3970 ms
-
-Median throughput: 6061.16 matmuls/s
-Mean throughput:   6055.12 matmuls/s
-```
-
-A median throughput of `6061.16 matmuls/s` corresponds to a batch time of approximately **1.32 ms** for eight matrix multiplications.
-
-The final comparison was therefore:
-
-| Environment | TPU Devices | Workload | Median Batch Time | Median Throughput |
-|---|---:|---|---:|---:|
-| Google Colab | 1 | 8 × 4096² matmuls | 7.5431 ms | 1060.57 matmuls/s |
-| Stanford v5e 2×4 | 8 | 8 × 4096² matmuls | ~1.32 ms | 6061.16 matmuls/s |
-
-The observed throughput speedup was approximately:
-
-```text
-6061.16 / 1060.57 ≈ 5.72×
-```
-
-Therefore, for this explicitly distributed workload, the Stanford eight-device TPU configuration achieved approximately **5.7× higher throughput** than the single-device Colab TPU environment.
-
-Relative to an ideal linear 8× scaling from eight devices, this corresponds to an approximate scaling efficiency of:
-
-```text
-5.72 / 8 ≈ 71.5%
-```
-
-Perfect 8× scaling is not expected because real multi-device systems still incur runtime, dispatch, synchronization, and other system overheads.
-
----
-
-# Summary of the Additional TPU Experiments
-
-| Experiment | Colab | Stanford v5e | Main Observation |
-|---|---:|---:|---|
-| Single matmul latency | 0.8984 ms | 0.9812 ms | Similar single-operation latency |
-| 8-matmul naive multi-device throughput | 1060.57 matmuls/s | 641.73 matmuls/s | Synchronization/coordination overhead dominates |
-| Naive `pmap` profiling | — | ~709 µs compute kernel vs ~9 ms representative barrier | Useful compute is small relative to synchronization |
-| 8-matmul pre-sharded throughput | 1060.57 matmuls/s | **6061.16 matmuls/s** | Stanford achieves **~5.72×** throughput |
-
-The progression across these experiments demonstrates that simply having access to more accelerator devices does not automatically produce higher application performance.
-
-**How the workload is mapped onto the hardware is critical.**
-
----
-
-# HPC Interpretation
-
-The additional TPU experiments illustrate a central principle of High Performance Computing:
-
-> **Parallel hardware only provides a performance advantage when the workload and data placement allow that parallelism to be exploited efficiently.**
-
-The first experiment showed that exposing eight TPU devices does not make a single non-sharded matrix multiplication eight times faster.
-
-The second experiment demonstrated that naive multi-device execution can even perform worse than optimized single-device execution when synchronization and runtime coordination overhead dominate useful computation.
-
-Perfetto profiling provided direct evidence for this interpretation.
-
-The trace showed repeated multi-millisecond `barrier-cores` regions surrounding substantially shorter compute operations. A representative fused compute operation executed in approximately **709 µs**, while a representative synchronization interval lasted approximately **9 ms**.
-
-This makes the central bottleneck visible: the devices are capable of executing their assigned computation quickly, but the workload does not contain enough useful computation per device to efficiently amortize the synchronization and coordination costs of the naive multi-device execution.
-
-The third experiment showed the opposite behavior once the data was explicitly placed and sharded before measurement.
-
-Under those conditions, the Stanford v5e 2×4 podslice achieved approximately **5.7× the throughput** of the single-device Colab TPU for the same total eight-matrix workload.
-
-The important result is therefore not simply the final speedup.
-
-The sequence of experiments demonstrates the importance of:
-
-- workload decomposition;
-- data locality;
-- explicit sharding;
-- synchronization;
-- accelerator utilization;
-- runtime coordination;
-- measurement methodology.
-
-These factors can determine whether additional hardware produces a speedup or becomes an additional source of overhead.
-
----
-
-# Profiling Artifacts
-
-The raw profiling material for the naive Stanford `pmap` implementation is preserved in:
-
-```text
-profiling/naive_pmap/
-```
-
-The directory includes:
-
-```text
-README.md
-barrier_overhead.png
-device_timing_imbalance.png
-naive_pmap_fusion_kernel_profile.png
-perfetto_trace.json.gz
-stanford-v5e-naive-profile-lorenzo-tcz4z.xplane.pb
-```
-
-The screenshots document the key observations discussed above, while `perfetto_trace.json.gz` contains the trace used for the Perfetto analysis.
-
-The XPlane profiling artifact:
-
-```text
-stanford-v5e-naive-profile-lorenzo-tcz4z.xplane.pb
-```
-
-is also retained to preserve the profiler output generated during the Stanford TPU experiment.
-
-The local profiling README explains the purpose of each artifact and summarizes the main observations from the trace.
-
-These files make it possible to inspect the profiling evidence independently rather than relying only on the summarized performance measurements reported in this README.
-
----
-
-# Reproducing the Original Benchmark
-
-To reproduce the original CPU/GPU/TPU experiment:
-
-1. Clone or download this repository.
-2. Create `MyDrive/CPU_vs_GPU_vs_TPU/` in Google Drive.
-3. Copy `dataset/Churn_Dataset.csv` into that folder.
-4. Open `CPU_Benchmark.ipynb` in Google Colab and run it using the CPU runtime.
-5. Open `GPU_Benchmark.ipynb` in a separate Colab session and run it using a GPU runtime.
-6. Open `TPU_Benchmark.ipynb` in a separate Colab session and run it using a TPU runtime.
-7. Verify that all three JSON files have been created inside `MyDrive/CPU_vs_GPU_vs_TPU/`.
-8. Open `Aggregation_Benchmarks.ipynb`.
-9. Copy its cells to the end of the last hardware benchmark notebook.
-10. Execute the aggregation cells to generate the final comparison.
-
-The additional Colab-side TPU experiments are contained in:
-
-```text
-benchmarks/TPU_Colab_vs_Stanford.ipynb
-```
-
-The Stanford multi-device experiments and profiling analysis require access to the corresponding Stanford TPU cluster environment and therefore cannot be reproduced using a standard Google Colab runtime alone.
-
-The saved Perfetto trace can, however, be inspected independently using:
-
-```text
-profiling/naive_pmap/perfetto_trace.json.gz
-```
-
-Because cloud hardware allocation, runtime configuration, software versions, and system load can vary between sessions, reproduced timing measurements may differ from the values reported here.
-
----
-
-# Engineering Takeaway
-
-The purpose of these benchmarks is not simply to determine which hardware accelerator is the fastest.
-
-Instead, they illustrate a broader principle:
-
-> **There is no universally best hardware accelerator or universally optimal scaling strategy.**
-
-The optimal hardware and execution strategy depend on factors such as:
-
-- the workload;
-- computational pattern;
-- dataset size;
-- degree of parallelism;
-- memory behavior;
-- data placement;
-- synchronization frequency;
-- runtime coordination;
-- communication overhead;
-- application requirements;
-- execution environment.
-
-For the original JAX pairwise-distance workload, the TPU achieved the lowest median execution time, followed by the GPU and then the CPU.
-
-The additional Stanford experiments demonstrate another important distinction:
-
-> **Device availability is not the same as effective device utilization.**
-
-Eight TPU devices only provide substantial aggregate performance when the workload is structured and distributed so that those devices can execute useful computation concurrently without excessive synchronization and runtime overhead.
-
-The naive `pmap` experiment demonstrates the failure case: additional devices were available and executing useful kernels, yet overall performance was worse because the useful computation was too small relative to the surrounding coordination cost.
-
-The pre-sharded experiment demonstrates the opposite case. Once workload placement was improved and data was resident on the TPU devices before measurement, the same eight-device environment achieved approximately **5.72× higher throughput** than the single-device Colab execution.
-
-Performance should therefore be evaluated not only in terms of the hardware being used, but also in terms of **how effectively the software maps the workload onto that hardware**.
-
----
-
-# License
-
-The original benchmark implementation contained in this repository is released under the **MIT License**.
-
-Course-provided materials, including the dataset and any associated instructional material, remain subject to their respective ownership and terms and are not relicensed by this repository.
-
-See the [`LICENSE`](LICENSE) file for details.
-
----
-
-# Contact
-
-If you have questions, suggestions, or would like to discuss the benchmark, feel free to reach out.
-
-- **GitHub:** [github.com/lorenzopazienza](https://github.com/lorenzopazienza)
-- **LinkedIn:** [linkedin.com/in/lorenzo-pazienza](https://www.linkedin.com/in/lorenzo-pazienza/)
-- **Email:** [lorenzo.pazienza@gmail.com](mailto:lorenzo.pazienza@gmail.com)
+- GitHub: [github.com/lorenzopazienza](https://github.com/lorenzopazienza)
+- LinkedIn: [linkedin.com/in/lorenzo-pazienza](https://www.linkedin.com/in/lorenzo-pazienza/)
+- Email: [lorenzo.pazienza@gmail.com](mailto:lorenzo.pazienza@gmail.com)
